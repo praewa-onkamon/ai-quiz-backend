@@ -5,13 +5,18 @@ const express = require("express");
 const cors = require("cors");
 const multer = require("multer");
 const { pool } = require("./db");
-const authenticateToken = require("./middleware/auth");
+const optionalAuth = require("./middleware/optionalAuth");
+const { rateLimit } = require("express-rate-limit");
 
 // ==========================================
 // 1. ตั้งค่าระบบหลัก
 // ==========================================
 
 const app = express();
+
+// Render ใช้ Reverse Proxy
+app.set("trust proxy", 1);
+
 const PORT = process.env.PORT || 3000;
 
 const MODEL =
@@ -19,6 +24,21 @@ const MODEL =
 
 app.use(cors());
 app.use(express.json());
+// ==========================================
+// จำกัดจำนวนครั้งการสร้างข้อสอบสำหรับ Guest
+// ==========================================
+
+const guestGenerateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  skip: (req) => !req.isGuest,
+  message: {
+    success: false,
+    error: "Guest ใช้งานสร้างข้อสอบครบ 5 ครั้งใน 15 นาทีแล้ว กรุณารอสักครู่"
+  }
+});
 
 // ==========================================
 // 2. ระบบสมัครสมาชิกและเข้าสู่ระบบ
@@ -330,9 +350,10 @@ app.get("/api/health", (req, res) => {
 
 app.post(
   "/api/generate-quiz",
-  authenticateToken,
+  optionalAuth,
+  guestGenerateLimiter,
   upload.single("image"),
-  async (req, res) => {
+    async (req, res) => {
     try {
       // ------------------------------------------
       // 6.1 ตรวจสอบ API Key
@@ -1022,20 +1043,28 @@ needsHumanReview ต้องเป็น true เสมอ
       // 6.13 บันทึกประวัติ PostgreSQL
       // ==========================================
 
-      const historyResult = await pool.query(
-        `INSERT INTO quiz_history
-          (user_id, summary, questions, quality_check, quality_score)
-         VALUES ($1, $2, $3::jsonb, $4::jsonb, $5)
-         RETURNING id, created_at`,
-        [
-          req.user.id,
-          data.summary || "",
-          JSON.stringify(questions),
-          JSON.stringify(qc),
-          qc.score
-        ]
-      );
+      // ==========================================
+// 6.13 บันทึกประวัติ PostgreSQL เฉพาะสมาชิก
+// ==========================================
 
+let historyResult = null;
+
+if (req.user) {
+  historyResult = await pool.query(
+    `INSERT INTO quiz_history
+      (user_id, summary, questions, quality_check, quality_score)
+     VALUES ($1, $2, $3::jsonb, $4::jsonb, $5)
+     RETURNING id, created_at`,
+    [
+      req.user.id,
+      data.summary || "",
+      JSON.stringify(questions),
+      JSON.stringify(qc),
+      qc.score
+    ]
+  );
+}
+      
       // ==========================================
       // 6.14 ส่งผลลัพธ์กลับ Frontend
       // ==========================================
@@ -1055,8 +1084,9 @@ needsHumanReview ต้องเป็น true เสมอ
         questions,
         qualityCheck: qc,
 
-        historyId: historyResult.rows[0].id,
-        historyCreatedAt: historyResult.rows[0].created_at
+        historyId: historyResult?.rows?.[0]?.id ?? null,
+historyCreatedAt: historyResult?.rows?.[0]?.created_at ?? null,
+isGuest: !req.user
       });
 
     } catch (error) {

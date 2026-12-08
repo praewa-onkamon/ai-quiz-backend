@@ -4,3 +4,6 @@
 !.env.example
 node_modules/
 praewa.zip
+
+# Project backups
+/backups/
